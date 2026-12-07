@@ -2,11 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased] — v0.3.0 track
+## [0.4.0]
 
-Package version is **0.3.0** (start of the LLM/SNN architecture-contracts series).
-Trait/API landings for epic [#20](https://github.com/rmems/hybrid-fusion/issues/20)
-will accumulate here until a tagged `v0.3.0` GitHub release.
+First crates.io release. This version includes the architecture contracts
+developed after the `v0.2.0` GitHub release, including the work tracked under
+[#20](https://github.com/rmems/hybrid-fusion/issues/20).
 
 ### Added
 
@@ -435,12 +435,13 @@ will accumulate here until a tagged `v0.3.0` GitHub release.
   sums inside it are renormalized in `f64`. `ExpertRouter` implementors returning
   raw or partially normalized gate scores must normalize them, accumulating the
   denominator in `f64` (#23).
-- Bump crate version `0.2.0` → `0.3.0` for the architecture-contracts milestone.
 - Post-transfer hygiene: package `repository`, README CI badge, and docs now point at `rmems/hybrid-fusion` (#28).
 - README sibling-crate links and ownership split clarified (pure MoE math in hybrid-fusion; tensor math in cortex-tensor; parse/mmap in engram-parser; dynamics in neuromod; runtime in brainstem-daemon).
 
 ### Fixed
 
+- Fix rustdoc links and check documentation with warnings denied in CI for
+  both the default and all-features builds.
 - **`SimpleSnn` step input validation and modulator bounds** (PR
   [#82](https://github.com/rmems/hybrid-fusion/pull/82)):
   `SimpleSnn::step` now rejects the first non-finite stimulus with

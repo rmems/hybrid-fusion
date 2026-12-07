@@ -22,10 +22,12 @@ Run from the repo root. "Verified" means it ran successfully in a fresh checkout
 | `cargo test --features axon-encoder` | verified |
 | `cd smoke/cortex-neuromod && cargo test --locked` | verified (18 passed; uses published `cortex-hybrid` 0.2) |
 
-CI (`.github/workflows/ci.yml`) has two jobs. `validate` runs fmt, clippy, build, documentation, and test with `--all-features` on floating
-`stable` (`RUSTUP_TOOLCHAIN: stable`), plus the smoke test. The documentation gate is
-`RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features`. `msrv` runs build and test on 1.99.0 for default, `neuromod`,
-`backends`, `axon-encoder`, and `neuromod backends`, plus the smoke test. Run the fmt and clippy gates before committing; CI fails on either.
+CI (`.github/workflows/ci.yml`) has two jobs. On floating `stable`, `validate` runs
+fmt, clippy, build, test, and the smoke test. Its documentation gate runs
+`RUSTDOCFLAGS="-D warnings" cargo doc --no-deps` with default features and again
+with `--all-features`. `msrv` runs build and test on 1.99.0 for default, `neuromod`,
+`backends`, `axon-encoder`, and `neuromod backends`, plus the smoke test. Run the
+fmt and clippy gates before committing; CI fails on either.
 
 ## Architecture map
 

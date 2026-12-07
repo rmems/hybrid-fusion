@@ -5,9 +5,8 @@
 //! Extracted from corinth-canal `src/moe/routing.rs` patterns (`synthetic_gate_scores`,
 //! softmax, top-k). **No** checkpoint matmul / GGUF / Safetensors I/O.
 //!
-//! Use these helpers to build deterministic, file-free routers (see
-//! [`crate::backends::stub_router::StubExpertRouter`] and
-//! [`crate::backends::synthetic_router::SyntheticExpertRouter`]).
+//! Use these helpers to build deterministic, file-free routers such as
+//! `StubExpertRouter` and `SyntheticExpertRouter` from the `backends` feature.
 
 use std::cmp::Ordering;
 

@@ -1,6 +1,6 @@
 [package]
 name = "hybrid-fusion"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 # Development toolchain and MSRV are the same pin. Keep this equal to
 # `rust-toolchain.toml` `channel`, `smoke/cortex-neuromod` `rust-version`,

@@ -329,9 +329,10 @@ Nothing from #130/#131 lands in cortex-tensor after the move.
 
 ## 7. Migration sequence
 
-Versions: hybrid-fusion is `0.3.0` (unreleased v0.3.0 track, `CHANGELOG.md`);
-cortex-tensor is `0.1.0`. Both are pre-1.0, so minor bumps carry breaking changes;
-commit subjects use `!` per both AGENTS.md files.
+When this sequence was written, hybrid-fusion was on the unreleased `0.3.0`
+track and cortex-tensor was on `0.1.0`. The hybrid-fusion changes ship in `0.4.0`
+(see [the changelog](../../CHANGELOG.md)). Both crates are pre-1.0, so minor
+bumps carry breaking changes and commit subjects use `!`.
 
 1. **hybrid-fusion, inside the unreleased 0.3.0 track (breaking, `!`).** This step
    is not additive: `HybridError` and `ForwardValueStage` are exhaustive enums
@@ -339,10 +340,8 @@ commit subjects use `!` per both AGENTS.md files.
    fields) gains `encoding`/`decoding`, which breaks struct literals
    (`#[serde(default)]` only protects deserialization), and `HybridNetwork::forward`
    changes its out-of-range error from `SnnStep(text)` to `SnnSpikeOutOfRange` and
-   newly rejects duplicate spikes. Because 0.3.0 is still unreleased
-   (`Cargo.toml` `0.3.0`, CHANGELOG "Unreleased — v0.3.0 track"), it lands there and
-   each item is listed under that release's BREAKING notes, following the existing
-   `PlanError` precedent. Adding `#[non_exhaustive]` to `HybridError`,
+   newly rejects duplicate spikes. These changes are listed in the changelog
+   for `0.4.0`. Adding `#[non_exhaustive]` to `HybridError`,
    `ForwardValueStage` and `PortSpec` in the same release is recommended, so later
    additions are non-breaking. Land `SpikeEncoder`,
    `SpikeDecoder`, `RateEncoder`, `SpikeCountDecoder`, `SpikingNetwork::step_frozen`
