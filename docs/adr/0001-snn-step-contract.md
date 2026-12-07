@@ -334,7 +334,7 @@ track and cortex-tensor was on `0.1.0`. The hybrid-fusion changes ship in `0.4.0
 (see [the changelog](../../CHANGELOG.md)). Both crates are pre-1.0, so minor
 bumps carry breaking changes and commit subjects use `!`.
 
-1. **hybrid-fusion, inside the unreleased 0.3.0 track (breaking, `!`).** This step
+1. **hybrid-fusion v0.4.0 (breaking, `!`).** This step
    is not additive: `HybridError` and `ForwardValueStage` are exhaustive enums
    (`src/error.rs`) and gain variants, `PortSpec` (`src/plan.rs:164-170`, all-`pub`
    fields) gains `encoding`/`decoding`, which breaks struct literals
