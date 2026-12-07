@@ -139,5 +139,6 @@ Run locally before pushing:
 ```bash
 cargo check                                  # compile check
 cargo test --all-features                    # all unit + doc tests
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features  # match CI docs gate
 cargo clippy --all-targets --all-features -- -D warnings  # match CI
 ```
