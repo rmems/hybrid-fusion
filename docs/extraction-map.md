@@ -3,8 +3,8 @@
 This document maps **research reference** modules into **orchestration
 contracts** owned by `hybrid-fusion` versus concrete backends owned by sibling
 crates. It is the planning surface for epic
-[#20](https://github.com/rmems/hybrid-fusion/issues/20) and the **v0.3.0**
-architecture-contracts package series. Implementation work lives in the linked
+[#20](https://github.com/rmems/hybrid-fusion/issues/20) and the **v0.4.0**
+architecture-contracts release. Implementation work lives in the linked
 sub-issues; this file is docs-only.
 
 | Source repo | Local path | Role |

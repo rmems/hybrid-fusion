@@ -64,6 +64,20 @@ See [issue #5](https://github.com/rmems/hybrid-fusion/issues/5) for the full
 boundary matrix, and [docs/extraction-map.md](docs/extraction-map.md) for the
 v0.3 ownership plan.
 
+## Installation
+
+For the crates.io release, use Rust 1.99.0 or later and add this to your
+project's `Cargo.toml`:
+
+```toml
+[dependencies]
+hybrid-fusion = "0.4"
+```
+
+Cargo enables no optional features by default. Enable `backends` for the
+reference backends, `neuromod` for the SNN adapter, or `axon-encoder` for the
+sensory encoder adapter.
+
 ## Quick start
 
 Prefer [`HybridNetwork::try_new`](https://docs.rs/hybrid-fusion/latest/hybrid_fusion/struct.HybridNetwork.html#method.try_new)
