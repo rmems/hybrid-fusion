@@ -25,7 +25,7 @@ Run from the repo root. "Verified" means it ran successfully in a fresh checkout
 CI (`.github/workflows/ci.yml`) has two jobs. On floating `stable`, `validate` runs
 fmt, clippy, build, test, and the smoke test. Its documentation gate runs
 `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps` with default features and again
-with `--all-features`. `msrv` tests default and all features on 1.99.0, plus `neuromod`,
+with `--all-features`. `msrv` runs build and test on 1.99.0 for default, `neuromod`,
 `backends`, `axon-encoder`, and `neuromod backends`, plus the smoke test. Run the
 fmt and clippy gates before committing; CI fails on either.
 
@@ -56,8 +56,8 @@ fmt and clippy gates before committing; CI fails on either.
 
 ## Gotchas
 
-- Keep the development pin in `rust-toolchain.toml` and `.agents/setup` in sync.
-  The CI MSRV job explicitly selects the `rust-version` from `Cargo.toml`.
+- Keep the toolchain pin in sync across `Cargo.toml` `rust-version`, `rust-toolchain.toml`, `smoke/cortex-neuromod/Cargo.toml`,
+  `.agents/setup`, and the CI MSRV job.
 - The first all-features build compiles the `neuromod` and `axon-encoder` transitive trees and is slow; clippy took about 3.5 minutes cold.
 - The smoke test needs network access on a cold cache to fetch `cortex-hybrid` from crates.io.
 - `Cargo.toml` has an `exclude` list for publishing; `CLAUDE.md` is listed there next to `AGENTS.md`.

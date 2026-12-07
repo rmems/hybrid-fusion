@@ -4,8 +4,6 @@
 [![crates.io](https://img.shields.io/crates/v/hybrid-fusion.svg)](https://crates.io/crates/hybrid-fusion)
 [![docs.rs](https://docs.rs/hybrid-fusion/badge.svg)](https://docs.rs/hybrid-fusion)
 [![Maintainability](https://qlty.sh/gh/rmems/projects/hybrid-fusion/maintainability.svg)](https://qlty.sh/gh/rmems/projects/hybrid-fusion)
-[![Rust 1.99.0](https://img.shields.io/badge/Rust-1.99.0-orange)](https://github.com/rmems/hybrid-fusion/blob/main/rust-toolchain.toml)
-[![MSRV 1.99.0](https://img.shields.io/badge/MSRV-1.99.0-blue)](https://github.com/rmems/hybrid-fusion/blob/main/Cargo.toml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg)](LICENSE-MIT)
 
 **Pure-Rust master orchestrator for a hybrid transformer <-> spiking neural
@@ -248,11 +246,11 @@ Fixtures, also documented at the top of the test modules:
   Its spike trace and readouts are golden-tested under `tests/fixtures/`.
 
 The crate's MSRV is `rust-version = 1.99.0` for **all** builds, default and
-feature-enabled alike. The optional `axon-encoder` 0.6 dependency requires
-Rust 1.99.0, and Cargo applies the declared minimum to the entire package.
-The default library code builds on Rust 1.88.0 when tested with a lower local
-manifest floor. The development compiler is pinned separately in
-`rust-toolchain.toml`.
+feature-enabled alike. `rust-toolchain.toml` pins the same release for local
+development. Cargo applies `rust-version` package-wide and has no per-feature
+MSRV, so the floor applies even to the default, dependency-light build. The
+`neuromod` dependency (and its transitive `rand`) stays out of the default
+build; only the toolchain floor is shared.
 
 ### Neuromodulator mapping
 

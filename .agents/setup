@@ -43,8 +43,8 @@ if ! command -v rustup >/dev/null 2>&1; then
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
     sh -s -- -y --default-toolchain none --profile minimal
 fi
-# Match the development compiler in rust-toolchain.toml.
-# CI selects its stable and MSRV compilers separately.
+# rust-toolchain.toml and the CI MSRV job pin 1.99.0. The validate job
+# tracks the stable channel separately.
 rustup toolchain install 1.99.0 --profile minimal --component rustfmt --component clippy
 rustup default 1.99.0
 
