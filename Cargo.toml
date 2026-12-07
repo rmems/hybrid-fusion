@@ -1,11 +1,10 @@
 [package]
 name = "hybrid-fusion"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
-# Development toolchain and MSRV are the same pin. Keep this equal to
-# `rust-toolchain.toml` `channel`, `smoke/cortex-neuromod` `rust-version`,
-# the CI MSRV job, and `.agents/setup`. The CI validate job stays on the
-# `stable` channel.
+# Package-wide MSRV. axon-encoder 0.6 requires Rust 1.99.0.
+# Keep this in sync with the CI MSRV job. rust-toolchain.toml pins the
+# development compiler independently.
 rust-version = "1.99.0"
 description = "Backend-agnostic pure-Rust orchestrator for hybrid transformer <-> spiking neural network stacks. Trait-based, zero external math dependencies."
 repository = "https://github.com/rmems/hybrid-fusion"

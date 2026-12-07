@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.1]
+
+- Run the default and all-features test suites on the declared minimum Rust
+  version in CI. Document the Rust 1.99.0 requirement from `axon-encoder` 0.6.
+- Add crates.io, docs.rs, maintainability, and Rust version badges to the README.
+
 ## [0.4.0]
 
 First crates.io release. This version includes the architecture contracts

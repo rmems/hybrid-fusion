@@ -17,7 +17,7 @@ jobs:
     name: Build & Test
     runs-on: ubuntu-latest
     # rust-toolchain.toml overrides `rustup default`. This job must keep
-    # floating stable; the MSRV job keeps the file's pin.
+    # floating stable; the MSRV job selects the package minimum explicitly.
     env:
       RUSTUP_TOOLCHAIN: stable
     steps:
@@ -25,9 +25,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # Floating stable channel. On 2026-10-15 that channel is 1.99.0, the
-      # same release the MSRV job pins. This job keeps tracking newer stable
-      # clippy and test breakage before the floor in rust-toolchain.toml moves.
+      # Catch changes in stable Rust independently of the MSRV and dev pin.
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@67ef31d5b988238dd797d409d6f9574278e20537
         with:
@@ -70,6 +68,8 @@ jobs:
   msrv:
     name: MSRV (1.99.0)
     runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: 1.99.0
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
@@ -94,6 +94,9 @@ jobs:
 
       - name: Test (default)
         run: cargo test
+
+      - name: Test (all features)
+        run: cargo test --all-features
 
       - name: Build (neuromod)
         run: cargo build --features neuromod
