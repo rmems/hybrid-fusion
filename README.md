@@ -1,6 +1,9 @@
 # hybrid-fusion
 
 [![CI](https://github.com/rmems/hybrid-fusion/actions/workflows/ci.yml/badge.svg)](https://github.com/rmems/hybrid-fusion/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/hybrid-fusion.svg)](https://crates.io/crates/hybrid-fusion)
+[![docs.rs](https://docs.rs/hybrid-fusion/badge.svg)](https://docs.rs/hybrid-fusion)
+[![Maintainability](https://qlty.sh/gh/rmems/projects/hybrid-fusion/maintainability.svg)](https://qlty.sh/gh/rmems/projects/hybrid-fusion)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg)](LICENSE-MIT)
 
 **Pure-Rust master orchestrator for a hybrid transformer <-> spiking neural
