@@ -8,6 +8,7 @@ pub mod backends;
 pub mod capabilities;
 pub mod encoding;
 pub mod error;
+pub mod execution_session;
 pub mod hybrid;
 #[cfg(feature = "neuromod")]
 pub mod neuromod_adapter;
@@ -39,6 +40,11 @@ pub use encoding::{
     SpikeEncoding, SpikeEncodingKind,
 };
 pub use error::{ForwardValueStage, HybridError, Result};
+pub use execution_session::{
+    ExecutionSession, RecurrentState, ResetDirective, ResetPolicy, ResetReason, SessionError,
+    SessionId, SessionPolicy, SessionPosition, SessionTransition, StateLifetime, TemporalWindow,
+    WindowOverflow,
+};
 pub use hybrid::HybridNetwork;
 pub use placement::{
     Placement, PlacementDecision, PlacementPlanner, PlacementPolicy, PlacementReport,
