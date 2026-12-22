@@ -935,6 +935,22 @@ backend-reported sizes **without** calling `Transformer::hidden_states` or
 constructor. It does not panic, does not return `Result`, and does not prove
 the backends match the config. New code should use `try_new`.
 
+### Session behavior of the existing hosts
+
+`HybridNetwork` and `ReverseHybridPath` each own a session for their existing
+single-input calls. Construction starts an implicit sequence. Each successful
+call records one session tick and returns its position in
+`HybridOutput::global_step`. A successful host reset starts a fresh sequence
+at step zero. Forward reset clears session bookkeeping only after the SNN
+reset succeeds or the host accepts the stateless backend's unsupported-reset
+result. Both hosts reset their adapter as part of a successful reset.
+
+A failed call leaves the successful tick count unchanged. If an adapter or
+backend was already called, it may have advanced its own state. Use a
+successful reset or a fresh host before retrying from a clean state. Backend
+replay can also require restoring its random seed. The transformer's
+`max_seq_len()` still applies to each input slice.
+
 When you call `HybridNetwork::forward`, this is what happens internally
 (see [`src/hybrid.rs`](../src/hybrid.rs)):
 

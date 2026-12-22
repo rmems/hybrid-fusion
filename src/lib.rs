@@ -9,6 +9,7 @@ pub mod capabilities;
 pub mod encoding;
 pub mod error;
 pub mod execution_session;
+mod host_session;
 pub mod hybrid;
 #[cfg(feature = "neuromod")]
 pub mod neuromod_adapter;
