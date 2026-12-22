@@ -850,7 +850,18 @@ mod tests {
 
     #[cfg(feature = "backends")]
     #[test]
-    fn silent_step_matches_synthetic_route_on_underflow_and_true_ties() {
+    fn silent_step_preserves_ranking_when_tail_weights_underflow() {
+        assert_silent_selection([0.0, -200.0, -120.0], [0, 2]);
+    }
+
+    #[cfg(feature = "backends")]
+    #[test]
+    fn silent_step_prefers_lower_expert_id_on_a_true_tie() {
+        assert_silent_selection([0.0, -120.0, -120.0], [0, 1]);
+    }
+
+    #[cfg(feature = "backends")]
+    fn assert_silent_selection(embedding: [f32; 3], expected: [usize; 2]) {
         let mut model = SpikingExpertRouter::new(
             crate::SyntheticExpertRouter::new(3, 2).unwrap(),
             ScriptedSnn::new(3, vec![]),
@@ -859,21 +870,15 @@ mod tests {
         )
         .unwrap();
 
-        // Both tails round to zero. Only equal gate scores favor expert 1.
-        for (embedding, expected) in [
-            ([0.0, -200.0, -120.0], [0, 2]),
-            ([0.0, -120.0, -120.0], [0, 1]),
-        ] {
-            let dense = model.router_mut().route(&embedding).unwrap();
-            let silent = model
-                .forward(&embedding, &NeuroModulators::default())
-                .unwrap();
-            assert!(silent.fired_neurons.is_empty());
-            assert_eq!(dense.expert_weights, [1.0, 0.0, 0.0]);
-            assert_eq!(dense.routing_entropy, Some(0.0));
-            assert_eq!(dense.selected_experts, expected, "{embedding:?}");
-            assert_eq!(silent.route, dense, "{embedding:?}");
-        }
+        let dense = model.router_mut().route(&embedding).unwrap();
+        let silent = model
+            .forward(&embedding, &NeuroModulators::default())
+            .unwrap();
+        assert!(silent.fired_neurons.is_empty());
+        assert_eq!(dense.expert_weights, [1.0, 0.0, 0.0]);
+        assert_eq!(dense.routing_entropy, Some(0.0));
+        assert_eq!(dense.selected_experts, expected);
+        assert_eq!(silent.route, dense);
     }
 
     #[test]
