@@ -70,9 +70,15 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// Caller-supplied identity. Use distinct IDs for independently live sessions.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
 #[serde(try_from = "String")]
 pub struct SessionId(String);
+
+impl Serialize for SessionId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
 
 impl SessionId {
     /// Create an identity. Empty and whitespace-only values are invalid.
