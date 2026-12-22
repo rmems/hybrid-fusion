@@ -4,6 +4,7 @@
 
 use crate::adapter::{DomainAdapter, PoolResizeTanhAdapter, encode_stimuli_checked};
 use crate::error::{ForwardValueStage, HybridError, Result};
+use crate::host_session::HostSession;
 use crate::projector;
 use crate::track::ResultTrack;
 use crate::traits::{NeuroModulators, SpikingNetwork, Transformer};
@@ -28,7 +29,7 @@ pub struct HybridNetwork<T: Transformer, S: SpikingNetwork> {
     pub transformer: T,
     pub snn: S,
     config: HybridConfig,
-    global_step: u64,
+    session: HostSession,
     adapter: Box<dyn DomainAdapter>,
 }
 
@@ -65,7 +66,7 @@ impl<T: Transformer, S: SpikingNetwork> HybridNetwork<T, S> {
             transformer,
             snn,
             config,
-            global_step: 0,
+            session: HostSession::new("hybrid-network"),
             adapter,
         }
     }
@@ -199,6 +200,7 @@ impl<T: Transformer, S: SpikingNetwork> HybridNetwork<T, S> {
         token_ids: &[u32],
         modulators: Option<NeuroModulators>,
     ) -> Result<HybridOutput> {
+        self.session.prepare_tick();
         if token_ids.is_empty() {
             return Err(HybridError::InputLengthMismatch {
                 expected: 1,
@@ -259,14 +261,14 @@ impl<T: Transformer, S: SpikingNetwork> HybridNetwork<T, S> {
             }
         }
 
-        self.global_step = self.global_step.saturating_add(1);
+        let global_step = self.session.record_tick();
 
         Ok(HybridOutput {
             embedding,
             stimuli,
             fired_neurons,
             num_neurons,
-            global_step: self.global_step,
+            global_step,
             // Reverse-path MoE fields stay unset on the ANN→SNN forward pass.
             // Use ReverseHybridPath::forward_activity for activity → MoE.
             expert_weights: None,
@@ -283,15 +285,14 @@ impl<T: Transformer, S: SpikingNetwork> HybridNetwork<T, S> {
     }
 
     pub fn global_step(&self) -> u64 {
-        self.global_step
+        self.session.global_step()
     }
 
     /// Validated [`crate::HybridExecutionPlan`] describing this network's
     /// forward flow (`Transformer → Adaptation → SpikingBlock`), RM-1804.
     ///
-    /// Compatibility path only: the returned plan is a deterministic
-    /// structural description of the same pipeline; `forward` keeps its
-    /// existing numerical semantics and is not routed through the plan.
+    /// The returned plan describes the facade's fixed stages. The facade
+    /// runs those stages within its temporal session.
     ///
     /// # Errors
     ///
@@ -344,20 +345,21 @@ impl<T: Transformer, S: SpikingNetwork> HybridNetwork<T, S> {
     /// [`DomainAdapter`] is reset too, so its streaming state (phase
     /// accumulators, temporal windows) is not leaked either.
     pub fn reset(&mut self) -> Result<()> {
-        let caps = self.snn.capabilities();
-        match self.snn.reset() {
-            Ok(()) => {}
-            Err(HybridError::SnnUnsupported(_)) if !caps.reset && !caps.stateful => {}
-            Err(err) if !caps.reset && caps.stateful => {
-                return Err(HybridError::SnnStep(format!(
-                    "cannot reset HybridNetwork: SNN is stateful but does not implement reset ({err})"
-                )));
+        self.session.reset(|| {
+            let caps = self.snn.capabilities();
+            match self.snn.reset() {
+                Ok(()) => {}
+                Err(HybridError::SnnUnsupported(_)) if !caps.reset && !caps.stateful => {}
+                Err(err) if !caps.reset && caps.stateful => {
+                    return Err(HybridError::SnnStep(format!(
+                        "cannot reset HybridNetwork: SNN is stateful but does not implement reset ({err})"
+                    )));
+                }
+                Err(err) => return Err(err),
             }
-            Err(err) => return Err(err),
-        }
-        self.adapter.reset();
-        self.global_step = 0;
-        Ok(())
+            self.adapter.reset();
+            Ok(())
+        })
     }
 }
 

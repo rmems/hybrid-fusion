@@ -289,6 +289,29 @@ fn reverse_path_propagates_router_errors() {
 }
 
 #[test]
+fn reverse_facade_reset_starts_an_independent_epoch() {
+    let mut path =
+        ReverseHybridPath::new(ProjectionMode::RateSum, 4, 8, MockRouter::new(2, 1)).unwrap();
+    let mut other =
+        ReverseHybridPath::new(ProjectionMode::RateSum, 4, 8, MockRouter::new(2, 1)).unwrap();
+    let activity = SpikeActivity::from_fired(&[0, 3], 4).unwrap();
+
+    let first = path.forward_activity(&activity).unwrap();
+    assert_eq!(first.global_step, 1);
+    assert_eq!(path.forward_activity(&activity).unwrap().global_step, 2);
+    assert_eq!(other.forward_activity(&activity).unwrap().global_step, 1);
+
+    path.reset();
+    assert_eq!(path.global_step(), 0);
+    assert_eq!(other.global_step(), 1);
+    let replay = path.forward_activity(&activity).unwrap();
+    assert_eq!(
+        serde_json::to_value(replay).unwrap(),
+        serde_json::to_value(first).unwrap()
+    );
+}
+
+#[test]
 fn reverse_path_new_rejects_zeros() {
     assert!(ReverseHybridPath::new(ProjectionMode::RateSum, 0, 8, MockRouter::new(2, 1)).is_err());
     assert!(ReverseHybridPath::new(ProjectionMode::RateSum, 4, 0, MockRouter::new(2, 1)).is_err());

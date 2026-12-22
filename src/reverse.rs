@@ -8,6 +8,7 @@
 
 use crate::adapter::{DomainAdapter, PoolResizeTanhAdapter, decode_activity_checked};
 use crate::error::{HybridError, Result};
+use crate::host_session::HostSession;
 use crate::track::ResultTrack;
 use crate::traits::{ExpertRouter, SpikeActivity};
 use crate::types::{HybridOutput, ProjectionMode};
@@ -54,7 +55,7 @@ pub struct ReverseHybridPath<R: ExpertRouter> {
     n_neurons: usize,
     embed_dim: usize,
     router: R,
-    global_step: u64,
+    session: HostSession,
     adapter: Box<dyn DomainAdapter>,
 }
 
@@ -65,7 +66,7 @@ impl<R: ExpertRouter + std::fmt::Debug> std::fmt::Debug for ReverseHybridPath<R>
             .field("n_neurons", &self.n_neurons)
             .field("embed_dim", &self.embed_dim)
             .field("router", &self.router)
-            .field("global_step", &self.global_step)
+            .field("global_step", &self.global_step())
             .field("adapter_encoding", &self.adapter.encoding())
             .field("adapter_decoding", &self.adapter.decoding())
             .finish()
@@ -119,7 +120,7 @@ impl<R: ExpertRouter> ReverseHybridPath<R> {
             n_neurons,
             embed_dim,
             router,
-            global_step: 0,
+            session: HostSession::new("reverse-hybrid-path"),
             adapter,
         })
     }
@@ -167,7 +168,7 @@ impl<R: ExpertRouter> ReverseHybridPath<R> {
 
     /// Current global step counter.
     pub fn global_step(&self) -> u64 {
-        self.global_step
+        self.session.global_step()
     }
 
     /// Restore post-construction dynamic state for a new activity sequence.
@@ -177,16 +178,18 @@ impl<R: ExpertRouter> ReverseHybridPath<R> {
     /// [`DomainAdapter::reset`] so adapter streaming state is dropped too.
     /// Router **weights / gate parameters are not modified**.
     pub fn reset(&mut self) {
-        self.router.reset();
-        self.adapter.reset();
-        self.global_step = 0;
+        let Ok(()) = self.session.reset(|| {
+            self.router.reset();
+            self.adapter.reset();
+            Ok::<(), std::convert::Infallible>(())
+        });
     }
 
     /// Validated [`crate::HybridExecutionPlan`] describing this reverse flow
     /// (`SpikeActivity → Adaptation → MoeRouter → Readout`), RM-1804.
     ///
-    /// Compatibility path only: the plan describes the same pipeline
-    /// structurally; `forward_activity` keeps its numerical semantics.
+    /// The returned plan describes the facade's fixed stages. The facade
+    /// runs those stages within its temporal session.
     ///
     /// Always `Ok` for a constructed path: [`Self::new`] rejects zero
     /// `n_neurons` / `embed_dim` at construction time. The adaptation port
@@ -219,6 +222,7 @@ impl<R: ExpertRouter> ReverseHybridPath<R> {
     /// 4. `global_step = saturating_add(1)` only after projection/routing succeed
     /// 5. Build `HybridOutput` (empty `stimuli`; `fired_neurons` = last non-empty spike step)
     pub fn forward_activity(&mut self, activity: &SpikeActivity) -> Result<HybridOutput> {
+        self.session.prepare_tick();
         let embedding =
             decode_activity_checked(&mut *self.adapter, activity, self.n_neurons, self.embed_dim)?;
 
@@ -303,14 +307,14 @@ impl<R: ExpertRouter> ReverseHybridPath<R> {
             }
         }
 
-        self.global_step = self.global_step.saturating_add(1);
+        let global_step = self.session.record_tick();
 
         Ok(HybridOutput {
             embedding,
             stimuli: Vec::new(),
             fired_neurons,
             num_neurons: self.n_neurons,
-            global_step: self.global_step,
+            global_step,
             expert_weights: Some(expert_weights),
             selected_experts: Some(route.selected_experts),
             routing_entropy: route.routing_entropy,
