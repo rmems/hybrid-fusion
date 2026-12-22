@@ -489,17 +489,20 @@ where
             .copied()
             .fold(0.0f32, f32::max);
         let selected_active = selected_experts.iter().any(|&idx| readout[idx] > 0.0);
-        let hidden_gain: f32 = selected_experts
+        // Even normalized f32 weights can sum slightly above one. Accumulate
+        // in f64 and bound the final gain after readout validation.
+        let hidden_gain = selected_experts
             .iter()
             .map(|&idx| {
                 let activity = if selected_active {
-                    readout[idx] / peak_activity
+                    f64::from(readout[idx]) / f64::from(peak_activity)
                 } else {
                     1.0
                 };
-                expert_weights[idx] * activity
+                f64::from(expert_weights[idx]) * activity
             })
-            .sum();
+            .sum::<f64>()
+            .clamp(0.0, 1.0) as f32;
 
         Ok(SpikingRouteOutput {
             route: ExpertRouteOutput {
@@ -1323,6 +1326,36 @@ mod tests {
                 model.with_spike_boost(bad),
                 Err(HybridError::InvalidConfig(_))
             ));
+        }
+    }
+
+    #[test]
+    fn full_selection_gain_stays_bounded_on_silent_and_active_ticks() {
+        let ids: Vec<_> = (0..10).collect();
+        for logits in [vec![0.0; 10], (0..10).map(|i| -(i as f32)).collect()] {
+            let expected = softmax(&logits).unwrap();
+            for fired in [vec![], ids.clone()] {
+                let mut model = SpikingExpertRouter::new(
+                    ScriptedRouter::new(10, 10, logits.clone()),
+                    ScriptedSnn::new(10, fired),
+                    RateEncoder::default(),
+                    SpikeCountDecoder,
+                )
+                .unwrap();
+                let out = model
+                    .forward(&[0.5; 10], &NeuroModulators::default())
+                    .unwrap();
+                assert_eq!(out.route.selected_experts, ids);
+                assert!(
+                    out.route
+                        .expert_weights
+                        .iter()
+                        .zip(&expected)
+                        .all(|(a, b)| (a - b).abs() <= f32::EPSILON)
+                );
+                assert!((0.0..=1.0).contains(&out.hidden_gain));
+                assert!((1.0 - out.hidden_gain) <= 2.0 * f32::EPSILON);
+            }
         }
     }
 

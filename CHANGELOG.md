@@ -6,6 +6,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Keep spiking router hidden gain within `[0, 1]` when rounding pushes the
+  selected mass above one ([#98](https://github.com/rmems/hybrid-fusion/issues/98), RM-2818).
+
 - `route_synthetic` and `SyntheticExpertRouter` now rank experts by pre-softmax
   gate score, matching a silent `SpikingExpertRouter` step. For `[0, -200, -120]`
   with `k = 2`, selection changes from `[0, 1]` to `[0, 2]`. Softmax weights,
