@@ -390,7 +390,7 @@ where
         modulators: &NeuroModulators,
         frozen: bool,
     ) -> Result<SpikingRouteOutput> {
-        // ── Pre-tick: nothing may advance for a tick that will be rejected ──
+        // ── Validate routing inputs and dimensions before encoding or stepping ──
         validate_modulators(modulators)?;
         if frozen {
             let caps = self.snn.capabilities();
@@ -406,11 +406,17 @@ where
                 )));
             }
         }
-        let num_neurons = self.snn.num_neurons();
+        validate_dimensions(
+            self.router.num_experts(),
+            self.router.top_k(),
+            self.snn.num_neurons(),
+        )?;
+        let gate_logits = self.router.gate_logits(embedding)?;
+        // Successful gating can update the routing dimensions for this input.
         let num_experts = self.router.num_experts();
         let top_k = self.router.top_k();
+        let num_neurons = self.snn.num_neurons();
         validate_dimensions(num_experts, top_k, num_neurons)?;
-        let gate_logits = self.router.gate_logits(embedding)?;
         if gate_logits.len() != num_experts {
             return Err(HybridError::InputLengthMismatch {
                 expected: num_experts,
@@ -950,6 +956,82 @@ mod tests {
             assert_eq!(host.encoder().calls, 1);
             assert_eq!(host.snn().steps, usize::from(!frozen));
             assert_eq!(host.snn().frozen_steps, usize::from(frozen));
+        }
+    }
+
+    #[test]
+    fn forwards_use_dimensions_after_gate_logits() {
+        struct AdaptiveRouter {
+            current: (usize, usize),
+            after_gate: (usize, usize),
+        }
+
+        impl ExpertRouter for AdaptiveRouter {
+            fn num_experts(&self) -> usize {
+                self.current.0
+            }
+
+            fn top_k(&self) -> usize {
+                self.current.1
+            }
+
+            fn route(&mut self, _embedding: &[f32]) -> Result<ExpertRouteOutput> {
+                unreachable!("the spiking host calls gate_logits")
+            }
+
+            fn gate_logits(&mut self, _embedding: &[f32]) -> Result<Vec<f32>> {
+                self.current = self.after_gate;
+                Ok(vec![0.0; self.num_experts()])
+            }
+        }
+
+        for frozen in [false, true] {
+            let forward = if frozen {
+                SpikingExpertRouter::forward_frozen
+            } else {
+                SpikingExpertRouter::forward
+            };
+            let mods = NeuroModulators::default();
+            for after_gate in [(2, 2), (1, 1), (2, 0), (2, 3), (3, 2)] {
+                let mut host = SpikingExpertRouter::new(
+                    AdaptiveRouter {
+                        current: (2, 1),
+                        after_gate,
+                    },
+                    MockSnn::new(1, 2, 1.0),
+                    CountingEncoder::new(1.0),
+                    SpikeCountDecoder,
+                )
+                .unwrap();
+                let result = forward(&mut host, &[0.5], &mods);
+                let accepted = match after_gate {
+                    (2, 2) | (1, 1) => {
+                        let output = result.unwrap();
+                        assert_eq!(output.route.expert_weights.len(), after_gate.0);
+                        assert_eq!(output.route.selected_experts.len(), after_gate.1);
+                        assert_eq!(output.hidden_gain, 1.0);
+                        true
+                    }
+                    (3, 2) => {
+                        assert!(matches!(
+                            result,
+                            Err(HybridError::ConfigMismatch {
+                                field: HybridError::FIELD_SNN_NUM_NEURONS,
+                                configured: 3,
+                                backend: 2,
+                            })
+                        ));
+                        false
+                    }
+                    _ => {
+                        assert!(matches!(result, Err(HybridError::InvalidConfig(_))));
+                        false
+                    }
+                };
+                assert_eq!(host.encoder().calls, usize::from(accepted));
+                assert_eq!(host.snn().steps, usize::from(accepted && !frozen));
+                assert_eq!(host.snn().frozen_steps, usize::from(accepted && frozen));
+            }
         }
     }
 
