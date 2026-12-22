@@ -99,8 +99,9 @@ Drift is prevented mechanically, not by prose:
 ## 4. Intentional differences
 
 Each difference below is **asserted by the parity tests where it is
-externally observable** through both crates' public APIs. The one exception
-is the hybrid-fusion half of §4.5: its rejection path is `pub(crate)` and
+externally observable** through both crates' public APIs at the smoke
+dependency versions. The hybrid-fusion half of §4.5 is an exception:
+its rejection path is `pub(crate)` and
 its public constructors cannot produce a dead network, so the parity tests
 assert cortex-hybrid's public rejection and hybrid-fusion's in-crate tests
 cover its own side; this ADR documents the boundary.
@@ -193,6 +194,16 @@ and in whether the encoder consumes a tick before the rejection (observable
 through a stateful encoder; the shared `RateEncoder` is stateless). The
 parity tests assert all three, using a mirrored stateful phase encoder and
 the post-failure recovery tick.
+
+### 4.7 Proposed refractory timing in frozen steps
+
+[cortex-hybrid #189](https://github.com/rmems/cortex-hybrid/pull/189)
+proposes upgrading to neuromod 0.8. With that upgrade and
+`refractory_steps = 1`, a neuron skips one frozen tick after a spike.
+Hybrid-fusion's neuromod 0.7 `NeuromodSnn` has no refractory hold.
+This difference can change per-tick spike counts and routing boosts for
+networks configured with a refractory period. The pinned smoke suite uses
+cortex-hybrid 0.2.0 and does not cover the proposed timing.
 
 ## 5. Fix parity (#91–#93)
 
