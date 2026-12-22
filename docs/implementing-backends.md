@@ -1508,7 +1508,12 @@ Always available (no feature flag) for [`ExpertRouter`](../src/traits.rs) backen
 | `softmax` | normalize scores (sum ≈ 1); `NaN` → `Err`, `+Inf` → mass split across `+Inf` indices only, all `-Inf` → uniform |
 | `top_k_indices` | select experts (NaNs sort last) |
 | `routing_entropy` | Shannon entropy normalized to `[0, 1]` (`f64` accumulate) |
-| `route_synthetic` | all of the above in one call (caps `num_experts`) |
+| `route_synthetic` | rank gate scores for top-k and return softmax weights and entropy (caps `num_experts`) |
+
+`route_synthetic` ranks experts by descending gate score, with lower IDs first
+on equal scores. This preserves the same selection as a silent
+`SpikingExpertRouter` step with zero decoded activity, even when the weights
+of experts with distinct scores both underflow to zero.
 
 **Feature `backends`:** `SyntheticExpertRouter` implements `ExpertRouter` via
 `route_synthetic`. Uniform stub remains `StubExpertRouter`. Without the feature,

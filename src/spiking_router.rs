@@ -848,6 +848,34 @@ mod tests {
         assert_eq!(model.snn().steps, 1);
     }
 
+    #[cfg(feature = "backends")]
+    #[test]
+    fn silent_step_matches_synthetic_route_on_underflow_and_true_ties() {
+        let mut model = SpikingExpertRouter::new(
+            crate::SyntheticExpertRouter::new(3, 2).unwrap(),
+            ScriptedSnn::new(3, vec![]),
+            RateEncoder::default(),
+            SpikeCountDecoder,
+        )
+        .unwrap();
+
+        // Both tails round to zero. Only equal gate scores favor expert 1.
+        for (embedding, expected) in [
+            ([0.0, -200.0, -120.0], [0, 2]),
+            ([0.0, -120.0, -120.0], [0, 1]),
+        ] {
+            let dense = model.router_mut().route(&embedding).unwrap();
+            let silent = model
+                .forward(&embedding, &NeuroModulators::default())
+                .unwrap();
+            assert!(silent.fired_neurons.is_empty());
+            assert_eq!(dense.expert_weights, [1.0, 0.0, 0.0]);
+            assert_eq!(dense.routing_entropy, Some(0.0));
+            assert_eq!(dense.selected_experts, expected, "{embedding:?}");
+            assert_eq!(silent.route, dense, "{embedding:?}");
+        }
+    }
+
     #[test]
     fn spiking_forward_rejects_nan_gate_logits_before_backend_step() {
         let mut logits = vec![0.0f32; 8];
