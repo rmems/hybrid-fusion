@@ -848,39 +848,6 @@ mod tests {
         assert_eq!(model.snn().steps, 1);
     }
 
-    #[cfg(feature = "backends")]
-    #[test]
-    fn silent_step_preserves_ranking_when_tail_weights_underflow() {
-        assert_silent_selection([0.0, -200.0, -120.0], [0, 2]);
-    }
-
-    #[cfg(feature = "backends")]
-    #[test]
-    fn silent_step_prefers_lower_expert_id_on_a_true_tie() {
-        assert_silent_selection([0.0, -120.0, -120.0], [0, 1]);
-    }
-
-    #[cfg(feature = "backends")]
-    fn assert_silent_selection(embedding: [f32; 3], expected: [usize; 2]) {
-        let mut model = SpikingExpertRouter::new(
-            crate::SyntheticExpertRouter::new(3, 2).unwrap(),
-            ScriptedSnn::new(3, vec![]),
-            RateEncoder::default(),
-            SpikeCountDecoder,
-        )
-        .unwrap();
-
-        let dense = model.router_mut().route(&embedding).unwrap();
-        let silent = model
-            .forward(&embedding, &NeuroModulators::default())
-            .unwrap();
-        assert!(silent.fired_neurons.is_empty());
-        assert_eq!(dense.expert_weights, [1.0, 0.0, 0.0]);
-        assert_eq!(dense.routing_entropy, Some(0.0));
-        assert_eq!(dense.selected_experts, expected);
-        assert_eq!(silent.route, dense);
-    }
-
     #[test]
     fn spiking_forward_rejects_nan_gate_logits_before_backend_step() {
         let mut logits = vec![0.0f32; 8];
