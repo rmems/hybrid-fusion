@@ -45,7 +45,8 @@
 //! # Validation
 //!
 //! Everything checkable before the SNN tick is checked before it — modulator
-//! finiteness, the frozen-evaluation capability, gate-logit count and NaN,
+//! finiteness, the frozen-evaluation capability, expert count, top-k,
+//! output population size, gate-logit count and NaN,
 //! and encoder-stimulus NaN — so a rejected forward never consumes a tick and
 //! a stateful encoder never advances for a tick the backend then rejects.
 //! After the tick, the fired-ID list is checked against the output population
@@ -220,6 +221,32 @@ fn validate_readout(readout: &[f32], num_neurons: usize) -> Result<()> {
     Ok(())
 }
 
+fn validate_router_dimensions(num_experts: usize, top_k: usize) -> Result<()> {
+    if num_experts == 0 {
+        return Err(HybridError::InvalidConfig(
+            "SpikingExpertRouter: ExpertRouter reported zero experts".into(),
+        ));
+    }
+    if !(1..=num_experts).contains(&top_k) {
+        return Err(HybridError::InvalidConfig(format!(
+            "SpikingExpertRouter: top_k ({top_k}) must be in 1..={num_experts}"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_dimensions(num_experts: usize, top_k: usize, num_neurons: usize) -> Result<()> {
+    validate_router_dimensions(num_experts, top_k)?;
+    if num_neurons < num_experts {
+        return Err(HybridError::config_mismatch(
+            HybridError::FIELD_SNN_NUM_NEURONS,
+            num_experts,
+            num_neurons,
+        ));
+    }
+    Ok(())
+}
+
 impl<R, S, E, D> SpikingExpertRouter<R, S, E, D>
 where
     R: ExpertRouter,
@@ -238,24 +265,12 @@ where
     ///
     /// # Errors
     ///
-    /// - [`HybridError::InvalidConfig`] if the router reports zero experts.
+    /// - [`HybridError::InvalidConfig`] if the router reports zero experts
+    ///   or `top_k` outside `1..=num_experts`.
     /// - [`HybridError::ConfigMismatch`] if the output population cannot
     ///   cover the expert set.
     pub fn new(router: R, snn: S, encoder: E, decoder: D) -> Result<Self> {
-        let num_experts = router.num_experts();
-        if num_experts == 0 {
-            return Err(HybridError::InvalidConfig(
-                "SpikingExpertRouter: ExpertRouter reported zero experts".into(),
-            ));
-        }
-        let num_neurons = snn.num_neurons();
-        if num_neurons < num_experts {
-            return Err(HybridError::config_mismatch(
-                HybridError::FIELD_SNN_NUM_NEURONS,
-                num_experts,
-                num_neurons,
-            ));
-        }
+        validate_dimensions(router.num_experts(), router.top_k(), snn.num_neurons())?;
         Ok(Self {
             router,
             snn,
@@ -379,7 +394,7 @@ where
         modulators: &NeuroModulators,
         frozen: bool,
     ) -> Result<SpikingRouteOutput> {
-        // ── Pre-tick: nothing may advance for a tick that will be rejected ──
+        // ── Validate routing inputs and dimensions before encoding or stepping ──
         validate_modulators(modulators)?;
         if frozen {
             let caps = self.snn.capabilities();
@@ -395,9 +410,14 @@ where
                 )));
             }
         }
-        let num_neurons = self.snn.num_neurons();
-        let num_experts = self.router.num_experts();
+        validate_router_dimensions(self.router.num_experts(), self.router.top_k())?;
         let gate_logits = self.router.gate_logits(embedding)?;
+        // Gating can change the expert count for this input, including shrinking it
+        // back within backend capacity after a rejected forward.
+        let num_experts = self.router.num_experts();
+        let top_k = self.router.top_k();
+        let num_neurons = self.snn.num_neurons();
+        validate_dimensions(num_experts, top_k, num_neurons)?;
         if gate_logits.len() != num_experts {
             return Err(HybridError::InputLengthMismatch {
                 expected: num_experts,
@@ -456,7 +476,7 @@ where
         // on ties), not the softmax weights: after max-subtraction two
         // visibly different scores can underflow to the same weight, and
         // ranking those would pick the wrong expert.
-        let selected_experts = top_k_indices(&routing_scores, self.router.top_k());
+        let selected_experts = top_k_indices(&routing_scores, top_k);
         let entropy = routing_entropy(&expert_weights);
 
         // Hidden gain = selected softmax mass weighted by activity normalised
@@ -865,6 +885,188 @@ mod tests {
                 backend: 4
             })
         ));
+    }
+
+    #[test]
+    fn constructor_rejects_invalid_top_k() {
+        for k in [0, 3] {
+            assert!(matches!(
+                SpikingExpertRouter::new(
+                    ScriptedRouter::new(2, k, vec![0.0; 2]),
+                    MockSnn::new(1, 2, 1.0),
+                    RateEncoder::default(),
+                    SpikeCountDecoder,
+                ),
+                Err(HybridError::InvalidConfig(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn forwards_revalidate_router_and_backend_before_encoding() {
+        for frozen in [false, true] {
+            // A single input channel can drive multiple output neurons.
+            let router = |n, k| ScriptedRouter::new(n, k, vec![0.0; n]);
+            let mut host = SpikingExpertRouter::new(
+                router(2, 1),
+                MockSnn::new(1, 2, 1.0),
+                CountingEncoder::new(1.0),
+                SpikeCountDecoder,
+            )
+            .unwrap();
+            let forward = if frozen {
+                SpikingExpertRouter::forward_frozen
+            } else {
+                SpikingExpertRouter::forward
+            };
+            let mods = NeuroModulators::default();
+            for (n, k) in [(0, 1), (2, 0), (2, 3)] {
+                *host.router_mut() = router(n, k);
+                assert!(matches!(
+                    forward(&mut host, &[0.5], &mods),
+                    Err(HybridError::InvalidConfig(_))
+                ));
+            }
+
+            *host.router_mut() = router(3, 2);
+            assert!(matches!(
+                forward(&mut host, &[0.5], &mods),
+                Err(HybridError::ConfigMismatch {
+                    field: HybridError::FIELD_SNN_NUM_NEURONS,
+                    configured: 3,
+                    backend: 2,
+                })
+            ));
+            *host.router_mut() = router(2, 1);
+            host.snn_mut().neurons = 1;
+            assert!(matches!(
+                forward(&mut host, &[0.5], &mods),
+                Err(HybridError::ConfigMismatch {
+                    field: HybridError::FIELD_SNN_NUM_NEURONS,
+                    configured: 2,
+                    backend: 1,
+                })
+            ));
+            assert_eq!(host.encoder().calls, 0);
+            assert_eq!(host.snn().steps, 0);
+            assert_eq!(host.snn().frozen_steps, 0);
+
+            host.snn_mut().neurons = 2;
+            let output = forward(&mut host, &[0.5], &mods).unwrap();
+            assert_eq!(output.route.selected_experts.len(), 1);
+            assert_eq!(host.encoder().calls, 1);
+            assert_eq!(host.snn().steps, usize::from(!frozen));
+            assert_eq!(host.snn().frozen_steps, usize::from(frozen));
+        }
+    }
+
+    struct AdaptiveRouter {
+        current: (usize, usize),
+        after_gate: (usize, usize),
+    }
+
+    impl ExpertRouter for AdaptiveRouter {
+        fn num_experts(&self) -> usize {
+            self.current.0
+        }
+
+        fn top_k(&self) -> usize {
+            self.current.1
+        }
+
+        fn route(&mut self, _embedding: &[f32]) -> Result<ExpertRouteOutput> {
+            unreachable!("the spiking host calls gate_logits")
+        }
+
+        fn gate_logits(&mut self, _embedding: &[f32]) -> Result<Vec<f32>> {
+            self.current = self.after_gate;
+            Ok(vec![0.0; self.num_experts()])
+        }
+    }
+
+    #[test]
+    fn forwards_use_dimensions_after_gate_logits() {
+        for frozen in [false, true] {
+            let forward = if frozen {
+                SpikingExpertRouter::forward_frozen
+            } else {
+                SpikingExpertRouter::forward
+            };
+            let mods = NeuroModulators::default();
+            for after_gate in [(2, 2), (1, 1), (2, 0), (2, 3)] {
+                let mut host = SpikingExpertRouter::new(
+                    AdaptiveRouter {
+                        current: (2, 1),
+                        after_gate,
+                    },
+                    MockSnn::new(1, 2, 1.0),
+                    CountingEncoder::new(1.0),
+                    SpikeCountDecoder,
+                )
+                .unwrap();
+                let result = forward(&mut host, &[0.5], &mods);
+                let accepted = match after_gate {
+                    (2, 2) | (1, 1) => {
+                        let output = result.unwrap();
+                        assert_eq!(output.route.expert_weights.len(), after_gate.0);
+                        assert_eq!(output.route.selected_experts.len(), after_gate.1);
+                        assert_eq!(output.hidden_gain, 1.0);
+                        true
+                    }
+                    _ => {
+                        assert!(matches!(result, Err(HybridError::InvalidConfig(_))));
+                        false
+                    }
+                };
+                assert_eq!(host.encoder().calls, usize::from(accepted));
+                assert_eq!(host.snn().steps, usize::from(accepted && !frozen));
+                assert_eq!(host.snn().frozen_steps, usize::from(accepted && frozen));
+            }
+        }
+    }
+
+    #[test]
+    fn forwards_recover_after_gating_exceeds_backend_capacity() {
+        for frozen in [false, true] {
+            let mut host = SpikingExpertRouter::new(
+                AdaptiveRouter {
+                    current: (2, 1),
+                    after_gate: (3, 2),
+                },
+                MockSnn::new(1, 2, 1.0),
+                CountingEncoder::new(1.0),
+                SpikeCountDecoder,
+            )
+            .unwrap();
+            let forward = if frozen {
+                SpikingExpertRouter::forward_frozen
+            } else {
+                SpikingExpertRouter::forward
+            };
+            let mods = NeuroModulators::default();
+
+            assert!(matches!(
+                forward(&mut host, &[0.5], &mods),
+                Err(HybridError::ConfigMismatch {
+                    field: HybridError::FIELD_SNN_NUM_NEURONS,
+                    configured: 3,
+                    backend: 2,
+                })
+            ));
+            assert_eq!(host.router().num_experts(), 3);
+            assert_eq!(host.encoder().calls, 0);
+            assert_eq!(host.snn().steps, 0);
+            assert_eq!(host.snn().frozen_steps, 0);
+
+            // Only change what gating will report. The current count still exceeds capacity.
+            host.router_mut().after_gate = (2, 2);
+            let output = forward(&mut host, &[0.5], &mods).unwrap();
+            assert_eq!(output.route.expert_weights.len(), 2);
+            assert_eq!(output.route.selected_experts.len(), 2);
+            assert_eq!(host.encoder().calls, 1);
+            assert_eq!(host.snn().steps, usize::from(!frozen));
+            assert_eq!(host.snn().frozen_steps, usize::from(frozen));
+        }
     }
 
     #[test]
