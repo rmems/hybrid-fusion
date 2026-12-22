@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- `route_synthetic` and `SyntheticExpertRouter` now rank experts by pre-softmax
+  gate score, matching a silent `SpikingExpertRouter` step. For `[0, -200, -120]`
+  with `k = 2`, selection changes from `[0, 1]` to `[0, 2]`. Softmax weights,
+  entropy, and lower-ID ordering for equal scores are unchanged
+  ([#97](https://github.com/rmems/hybrid-fusion/issues/97), RM-2814).
+
 ## [0.4.0]
 
 First crates.io release. This version includes the architecture contracts

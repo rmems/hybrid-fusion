@@ -210,7 +210,11 @@ pub fn routing_entropy(weights: &[f32]) -> f32 {
     }
 }
 
-/// Full pure route: synthetic gates → softmax → top-k + entropy.
+/// Return softmax weights, top-k expert IDs, and normalized routing entropy.
+///
+/// Selection ranks pre-softmax gate scores in descending order, with lower
+/// expert IDs first on ties. This preserves the ranking when softmax rounds
+/// distinct scores to the same weight. Entropy uses the full distribution.
 ///
 /// # Errors
 ///
@@ -256,7 +260,7 @@ pub fn route_synthetic(
         )));
     }
     let weights = softmax(&scores)?;
-    let selected = top_k_indices(&weights, top_k.min(num_experts));
+    let selected = top_k_indices(&scores, top_k.min(num_experts));
     let entropy = routing_entropy(&weights);
     Ok((weights, selected, entropy))
 }
@@ -595,6 +599,15 @@ mod tests {
         assert!((w.iter().sum::<f32>() - 1.0).abs() < 1e-5);
         assert_eq!(sel.len(), 2);
         assert!((0.0..=1.0).contains(&h));
+    }
+
+    #[test]
+    fn route_synthetic_ranks_scores_when_tail_weights_underflow() {
+        let (weights, selected, entropy) =
+            route_synthetic(&[0.0, -200.0, -120.0, 0.0], 4, 3).unwrap();
+        assert_eq!(weights, [0.5, 0.0, 0.0, 0.5]);
+        assert_eq!(entropy, 0.5);
+        assert_eq!(selected, [0, 3, 2]);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Integration tests for reverse-path orchestration (`ReverseHybridPath`).
+//! Integration tests for reverse-path orchestration and silent spiking routing.
 //!
 //! File-free only: local mock `ExpertRouter` always; optional
 //! `SyntheticExpertRouter` when feature `backends` is enabled.
@@ -377,7 +377,41 @@ fn reverse_path_output_json_policy_round_trips_and_fails_closed() {
 #[cfg(feature = "backends")]
 mod with_backends {
     use super::*;
-    use hybrid_fusion::SyntheticExpertRouter;
+    use hybrid_fusion::{
+        NeuroModulators, RateEncoder, SimpleSnn, SpikeCountDecoder, SpikingExpertRouter,
+        SyntheticExpertRouter,
+    };
+
+    #[test]
+    fn silent_step_preserves_ranking_when_tail_weights_underflow() {
+        assert_silent_selection([0.0, -200.0, -120.0], [0, 2]);
+    }
+
+    #[test]
+    fn silent_step_prefers_lower_expert_id_on_a_true_tie() {
+        assert_silent_selection([0.0, -120.0, -120.0], [0, 1]);
+    }
+
+    fn assert_silent_selection(embedding: [f32; 3], expected: [usize; 2]) {
+        let mut model = SpikingExpertRouter::new(
+            SyntheticExpertRouter::new(3, 2).unwrap(),
+            // Keep the reference backend silent for this tick.
+            SimpleSnn::with_params(3, f32::MAX, 0.2),
+            RateEncoder::default(),
+            SpikeCountDecoder,
+        )
+        .unwrap();
+
+        let dense = model.router_mut().route(&embedding).unwrap();
+        let silent = model
+            .forward(&embedding, &NeuroModulators::default())
+            .unwrap();
+        assert!(silent.fired_neurons.is_empty());
+        assert_eq!(dense.expert_weights, [1.0, 0.0, 0.0]);
+        assert_eq!(dense.routing_entropy, Some(0.0));
+        assert_eq!(dense.selected_experts, expected);
+        assert_eq!(silent.route, dense);
+    }
 
     #[test]
     fn reverse_path_synthetic_router_moe_fields() {
