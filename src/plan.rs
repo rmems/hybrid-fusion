@@ -159,6 +159,16 @@ pub enum DimSpec {
     Symbolic(String),
 }
 
+impl DimSpec {
+    fn resolve(&self, bindings: &BTreeMap<String, usize>) -> Option<usize> {
+        match self {
+            Self::Fixed(value) => Some(*value),
+            Self::Symbolic(name) => bindings.get(name).copied(),
+            Self::Any => None,
+        }
+    }
+}
+
 /// Shape/dtype contract on a stage input or output port.
 ///
 /// `dtype: None` means "any dtype". `dims: []` means "rank unconstrained"
@@ -750,7 +760,8 @@ impl StageGraph {
     /// contract sanity, forward-DAG acyclicity (Kahn's algorithm with
     /// `StageId` ordering — deterministic), full forward reachability (no
     /// disconnected stages), and per-edge port contract unification (shared
-    /// symbolic bindings).
+    /// symbolic bindings). The product of known extents on each port must
+    /// fit in `usize`, both before and after symbolic bindings are resolved.
     pub fn compile(&self) -> std::result::Result<HybridExecutionPlan, PlanError> {
         if self.stages.is_empty() {
             return Err(PlanError::Empty);
@@ -760,10 +771,13 @@ impl StageGraph {
         self.check_endpoints()?;
         self.check_feedback_permitted()?;
         check_domains(&self.stages)?;
-        check_contract_sanity(&self.stages)?;
+        check_contract_sanity(&self.stages, &BTreeMap::new())?;
         let order = self.forward_topo_order()?;
         self.check_reachability()?;
         let resolved_dims = self.check_edge_contracts()?;
+        if !resolved_dims.is_empty() {
+            check_contract_sanity(&self.stages, &resolved_dims)?;
+        }
 
         Ok(HybridExecutionPlan {
             stages: self.stages.clone(),
@@ -935,17 +949,32 @@ fn check_domains(stages: &[Stage]) -> std::result::Result<(), PlanError> {
     Ok(())
 }
 
-fn check_contract_sanity(stages: &[Stage]) -> std::result::Result<(), PlanError> {
+fn check_contract_sanity(
+    stages: &[Stage],
+    bindings: &BTreeMap<String, usize>,
+) -> std::result::Result<(), PlanError> {
     for s in stages {
-        for port in [&s.input, &s.output] {
-            for dim in &port.dims {
-                if matches!(dim, DimSpec::Fixed(0)) {
-                    return Err(PlanError::InvalidContract {
-                        stage: s.id,
-                        name: s.name.clone(),
-                        reason: "Fixed(0) extent violates the >0 axis rule".into(),
-                    });
-                }
+        for (side, port) in [("input", &s.input), ("output", &s.output)] {
+            if port.dims.contains(&DimSpec::Fixed(0)) {
+                return Err(PlanError::InvalidContract {
+                    stage: s.id,
+                    name: s.name.clone(),
+                    reason: format!("{side} Fixed(0) extent violates the >0 axis rule"),
+                });
+            }
+            // Every unknown axis is positive, so the known product is a
+            // lower bound even when the full shape is still dynamic.
+            let count = port
+                .dims
+                .iter()
+                .filter_map(|dim| dim.resolve(bindings))
+                .try_fold(1usize, usize::checked_mul);
+            if count.is_none() {
+                return Err(PlanError::InvalidContract {
+                    stage: s.id,
+                    name: s.name.clone(),
+                    reason: format!("{side} shape product overflows usize"),
+                });
             }
         }
     }
@@ -1034,11 +1063,7 @@ impl HybridExecutionPlan {
 
     /// Resolve a fixed or compilation-bound symbolic dimension.
     pub(crate) fn resolved_dim(&self, dim: &DimSpec) -> Option<usize> {
-        match dim {
-            DimSpec::Fixed(value) => Some(*value),
-            DimSpec::Symbolic(name) => self.resolved_dims.get(name).copied(),
-            DimSpec::Any => None,
-        }
+        dim.resolve(&self.resolved_dims)
     }
 
     /// Forward edges into `stage`, in insertion order.
@@ -1725,6 +1750,105 @@ mod tests {
             g.compile().unwrap_err(),
             PlanError::InvalidContract { .. }
         ));
+    }
+
+    fn assert_extent_overflow(err: PlanError, id: StageId, port: &str) {
+        let PlanError::InvalidContract {
+            stage,
+            name,
+            reason,
+        } = err
+        else {
+            panic!("expected an invalid port contract, got {err:?}");
+        };
+        assert_eq!(stage, id);
+        assert_eq!(name, "matrix");
+        assert!(
+            reason.contains(port) && reason.contains("overflow"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn rejects_fixed_product_overflow_on_compile_and_import() {
+        let mut g = StageGraph::new();
+        let id = g.add_stage(
+            "matrix",
+            StageKind::DenseMlp,
+            PortSpec::f32_exact(&[usize::MAX, 1]),
+            PortSpec::any(),
+        );
+        let mut plan = g.compile().unwrap();
+        let bad = PortSpec::f32_exact(&[usize::MAX, 2]);
+        g.stages[0].input = bad.clone();
+        plan.stages[0].input = bad;
+        assert_extent_overflow(g.compile().unwrap_err(), id, "input");
+        assert_extent_overflow(
+            HybridExecutionPlan::from_json(&plan.to_json().unwrap()).unwrap_err(),
+            id,
+            "input",
+        );
+    }
+
+    #[test]
+    fn rechecks_product_after_two_independent_symbol_bindings() {
+        use DimSpec::Symbolic;
+        let mut g = StageGraph::new();
+        let a = g.add_stage(
+            "rows",
+            StageKind::Embedding,
+            PortSpec::any(),
+            PortSpec::f32_exact(&[usize::MAX]),
+        );
+        let b = g.add_stage(
+            "axes",
+            StageKind::DenseMlp,
+            PortSpec::f32(vec![Symbolic("rows".into())]),
+            PortSpec::f32(vec![Symbolic("cols".into())]),
+        );
+        // Neither edge has an overflowing port. Only the terminal output
+        // combines both bindings, and it has no outgoing edge of its own.
+        let c = g.add_stage(
+            "matrix",
+            StageKind::Readout,
+            PortSpec::f32_exact(&[1]),
+            PortSpec::f32(vec![Symbolic("rows".into()), Symbolic("cols".into())]),
+        );
+        g.connect(a, b);
+        g.connect(b, c);
+        let mut plan = g.compile().unwrap();
+        let json = plan.to_json().unwrap();
+        let restored = HybridExecutionPlan::from_json(&json).unwrap();
+        assert_eq!(restored, plan);
+        assert_eq!(restored.to_json().unwrap(), json);
+
+        g.stages[2].input = PortSpec::f32_exact(&[2]);
+        plan.stages[2].input = PortSpec::f32_exact(&[2]);
+        assert_extent_overflow(g.compile().unwrap_err(), c, "output");
+        assert_extent_overflow(
+            HybridExecutionPlan::from_json(&plan.to_json().unwrap()).unwrap_err(),
+            c,
+            "output",
+        );
+    }
+
+    #[test]
+    fn dynamic_axes_preserve_valid_shapes_but_cannot_hide_overflow() {
+        use DimSpec::{Any, Fixed, Symbolic};
+        let mut g = StageGraph::new();
+        let id = g.add_stage(
+            "matrix",
+            StageKind::DenseMlp,
+            PortSpec::any(),
+            PortSpec::f32(vec![Any, Fixed(usize::MAX), Symbolic("free".into())]),
+        );
+        let plan = g.compile().unwrap();
+        assert_eq!(
+            HybridExecutionPlan::from_json(&plan.to_json().unwrap()).unwrap(),
+            plan
+        );
+        g.stages[0].output.dims.push(Fixed(2));
+        assert_extent_overflow(g.compile().unwrap_err(), id, "output");
     }
 
     #[test]
