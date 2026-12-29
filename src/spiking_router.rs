@@ -42,20 +42,25 @@
 //!   instead of collapsing to zero. The host reports the gain; the caller
 //!   scales its embedding with it (issue #93).
 //!
-//! # Validation
+//! # Validation and recovery
 //!
-//! Everything checkable before the SNN tick is checked before it — modulator
-//! finiteness, the frozen-evaluation capability, expert count, top-k,
-//! output population size, gate-logit count and NaN,
-//! and encoder-stimulus NaN — so a rejected forward never consumes a tick and
-//! a stateful encoder never advances for a tick the backend then rejects.
+//! Modulator, frozen capability, routing dimension and gate-logit checks
+//! run before encoding. Failure there skips both the encoder and SNN step.
+//! Once [`SpikeEncoder::encode`] runs, a stateful encoder may have advanced.
+//! A NaN stimulus skips the SNN step, while an error from the step itself
+//! can also leave backend progress. Neither case rolls back the encoder.
 //! After the tick, the fired-ID list is checked against the output population
 //! (out-of-range → [`HybridError::SnnSpikeOutOfRange`], duplicates →
 //! [`HybridError::SnnDuplicateSpike`]) and the readout must have exactly
 //! `num_neurons` entries, be NaN-free, and be finite and non-negative
 //! ([`HybridError::NonFinite`], [`HybridError::SnnInvalidReadout`]). Errors
-//! raised after the tick have consumed it; `reset` is the recovery path on
-//! backends that support it.
+//! raised after the step leave that backend tick consumed.
+//!
+//! Only a successful route advances [`SpikingExpertRouter::global_step`].
+//! Retrying with the same input uses the current component states. For a
+//! clean encoder and SNN epoch, call [`SpikingExpertRouter::reset`] successfully
+//! or replace the host. Restore any dense router state and RNG separately
+//! when replay requires it.
 //!
 //! **Neuron → expert mapping.** Readout index `i` is expert `i` for
 //! `i < num_experts`. Neurons `num_experts..num_neurons` are excluded from the
@@ -72,6 +77,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::encoding::{SpikeDecoder, SpikeEncoder};
 use crate::error::{ForwardValueStage, HybridError, Result};
+use crate::host_session::HostSession;
 use crate::routing::{routing_entropy, softmax, top_k_indices};
 use crate::traits::{ExpertRouteOutput, ExpertRouter, NeuroModulators, SpikingNetwork};
 
@@ -154,6 +160,7 @@ where
     encoder: E,
     decoder: D,
     spike_boost: f32,
+    session: HostSession,
 }
 
 /// Reject non-finite modulators before anything advances.
@@ -277,6 +284,7 @@ where
             encoder,
             decoder,
             spike_boost: DEFAULT_SPIKE_BOOST,
+            session: HostSession::new("spiking-expert-router"),
         })
     }
 
@@ -343,13 +351,18 @@ where
         &self.decoder
     }
 
+    /// Successful learning and frozen routes since construction or the last
+    /// successful reset. A failed call can still advance component state.
+    pub fn global_step(&self) -> u64 {
+        self.session.global_step()
+    }
+
     /// Learning-enabled forward: backend steps retain plasticity.
     ///
     /// # Errors
     ///
-    /// See the [module documentation](self) for the full pre-tick/post-tick
-    /// error table; every pre-tick failure leaves backend and encoder state
-    /// untouched.
+    /// Preflight errors skip encoding. Later failures can leave encoder or
+    /// backend progress as described in the [module documentation](self).
     pub fn forward(
         &mut self,
         embedding: &[f32],
@@ -372,18 +385,20 @@ where
         self.forward_impl(embedding, modulators, true)
     }
 
-    /// Reset the backend epoch, then the encoder epoch; the dense router's
-    /// ANN state is untouched. The encoder resets only if the backend reset
-    /// succeeded — a backend that cannot reset keeps a coherent encoder.
+    /// Reset the SNN, then the encoder and session position. The dense
+    /// router retains its ANN state. A failed SNN reset leaves the encoder
+    /// and successful tick count unchanged.
     ///
     /// # Errors
     ///
     /// Whatever [`SpikingNetwork::reset`] returns (the trait default is an
     /// unsupported-operation error).
     pub fn reset(&mut self) -> Result<()> {
-        self.snn.reset()?;
-        self.encoder.reset();
-        Ok(())
+        self.session.reset(|| {
+            self.snn.reset()?;
+            self.encoder.reset();
+            Ok(())
+        })
     }
 
     /// Shared forward path. `frozen` selects
@@ -394,6 +409,7 @@ where
         modulators: &NeuroModulators,
         frozen: bool,
     ) -> Result<SpikingRouteOutput> {
+        self.session.prepare_tick();
         // ── Validate routing inputs and dimensions before encoding or stepping ──
         validate_modulators(modulators)?;
         if frozen {
@@ -432,10 +448,8 @@ where
             )));
         }
         let stimulus = self.encoder.encode(&gate_logits, self.snn.num_channels())?;
-        // Encoders may inject NaN stimuli; reject before the backend consumes
-        // a tick so the whole forward stays fail-closed. ±Inf is rankable per
-        // the finite-value policy and passes through to the backend, which
-        // rejects it in its own failure-atomic preflight.
+        // The encoder has run. Reject NaN before stepping and leave ±Inf
+        // handling to the backend.
         if let Some(index) = stimulus.iter().position(|v| v.is_nan()) {
             return Err(HybridError::NonFinite {
                 stage: ForwardValueStage::EncoderStimulus,
@@ -504,6 +518,7 @@ where
             .sum::<f64>()
             .clamp(0.0, 1.0) as f32;
 
+        self.session.record_tick();
         Ok(SpikingRouteOutput {
             route: ExpertRouteOutput {
                 expert_weights,
@@ -767,8 +782,7 @@ mod tests {
         }
     }
 
-    /// Encoder that counts `encode` calls, to pin the pre-tick ordering:
-    /// a rejected forward must not advance a stateful encoder.
+    /// Count calls to prove preflight rejection skips encoding.
     struct CountingEncoder {
         inner: RateEncoder,
         calls: usize,
@@ -953,6 +967,7 @@ mod tests {
             assert_eq!(host.encoder().calls, 0);
             assert_eq!(host.snn().steps, 0);
             assert_eq!(host.snn().frozen_steps, 0);
+            assert_eq!(host.global_step(), 0);
 
             host.snn_mut().neurons = 2;
             let output = forward(&mut host, &[0.5], &mods).unwrap();
@@ -960,6 +975,7 @@ mod tests {
             assert_eq!(host.encoder().calls, 1);
             assert_eq!(host.snn().steps, usize::from(!frozen));
             assert_eq!(host.snn().frozen_steps, usize::from(frozen));
+            assert_eq!(host.global_step(), 1);
         }
     }
 
@@ -1115,8 +1131,10 @@ mod tests {
                 ..
             }
         ));
-        // Fail-closed: no tick consumed.
+        // The invalid stimulus came from the encoder, before the SNN step.
+        assert_eq!(model.encoder().calls, 1);
         assert_eq!(model.snn().steps, 0);
+        assert_eq!(model.global_step(), 0);
     }
 
     /// Issue #62: both spiking-router entry points emit `Hybrid`, the track is
@@ -1152,6 +1170,7 @@ mod tests {
             .unwrap();
         assert_eq!(model.snn().steps, 1);
         assert_eq!(model.snn().frozen_steps, 1);
+        assert_eq!(model.global_step(), 2);
         assert!(
             model
                 .snn()
@@ -1161,6 +1180,7 @@ mod tests {
                 .any(|f| f.as_str() == "frozen_evaluation")
         );
         model.reset().unwrap();
+        assert_eq!(model.global_step(), 0);
         assert_eq!(model.snn().steps, 0);
         assert_eq!(model.snn().frozen_steps, 0);
     }
@@ -1415,6 +1435,7 @@ mod tests {
                 num_neurons: 8
             }
         ));
+        assert_eq!(model.global_step(), 0);
     }
 
     /// Issue #93 (3): a neuron reported twice in one tick violates the
@@ -1606,6 +1627,108 @@ mod tests {
             assert_eq!(model.encoder().calls, 0, "encoder advanced");
             assert_eq!(model.snn().steps, 0);
         }
+    }
+
+    #[test]
+    fn backend_rejection_advances_encoder_but_only_success_commits_a_session_tick() {
+        // Phase changes the actual stimulus, so skipping the reset would
+        // change the replay even if the host counter were cleared.
+        #[derive(Default)]
+        struct PhaseEncoder {
+            calls: usize,
+        }
+
+        impl SpikeEncoder for PhaseEncoder {
+            fn encode(&mut self, logits: &[f32], channels: usize) -> Result<Vec<f32>> {
+                self.calls += 1;
+                let stimulus = logits[0] * (self.calls % 4) as f32;
+                Ok(vec![stimulus; channels])
+            }
+
+            fn reset(&mut self) {
+                self.calls = 0;
+            }
+        }
+
+        #[derive(Default)]
+        struct RejectingSnn {
+            attempts: Vec<f32>,
+            accepted: usize,
+            reject_step: bool,
+            fail_reset: bool,
+        }
+
+        impl SpikingNetwork for RejectingSnn {
+            fn num_channels(&self) -> usize {
+                1
+            }
+
+            fn step(&mut self, stimuli: &[f32], _: &NeuroModulators) -> Result<Vec<usize>> {
+                assert_eq!(stimuli.len(), 1);
+                self.attempts.push(stimuli[0]);
+                if self.reject_step {
+                    return Err(HybridError::SnnStep("tick rejected".into()));
+                }
+                self.accepted += 1;
+                Ok(if stimuli[0] > 0.5 { vec![0] } else { vec![] })
+            }
+
+            fn reset(&mut self) -> Result<()> {
+                if self.fail_reset {
+                    return Err(HybridError::SnnStep("reset failed".into()));
+                }
+                self.accepted = 0;
+                Ok(())
+            }
+        }
+
+        let make_host = || {
+            SpikingExpertRouter::new(
+                ScriptedRouter::new(1, 1, vec![0.25]),
+                RejectingSnn::default(),
+                PhaseEncoder::default(),
+                SpikeCountDecoder,
+            )
+            .unwrap()
+        };
+        let mods = NeuroModulators::default();
+        let mut host = make_host();
+        host.forward(&[1.0], &mods).unwrap();
+        assert_eq!(host.global_step(), 1);
+
+        host.snn_mut().reject_step = true;
+        assert!(matches!(
+            host.forward(&[1.0], &mods),
+            Err(HybridError::SnnStep(msg)) if msg == "tick rejected"
+        ));
+        assert_eq!(host.encoder().calls, 2);
+        assert_eq!(host.snn().attempts, [0.25, 0.5]);
+        assert_eq!(host.snn().accepted, 1);
+        assert_eq!(host.global_step(), 1);
+
+        host.snn_mut().fail_reset = true;
+        assert!(matches!(
+            host.reset(),
+            Err(HybridError::SnnStep(msg)) if msg == "reset failed"
+        ));
+        assert_eq!(host.encoder().calls, 2);
+        assert_eq!(host.snn().accepted, 1);
+        assert_eq!(host.global_step(), 1);
+
+        host.snn_mut().fail_reset = false;
+        host.snn_mut().reject_step = false;
+        host.reset().unwrap();
+        assert_eq!(host.encoder().calls, 0);
+        assert_eq!(host.snn().accepted, 0);
+        assert_eq!(host.global_step(), 0);
+
+        let mut control = make_host();
+        let replay = host.forward(&[1.0], &mods).unwrap();
+        assert_eq!(replay, control.forward(&[1.0], &mods).unwrap());
+        assert_eq!(host.snn().attempts, [0.25, 0.5, 0.25]);
+        assert_eq!(host.encoder().calls, control.encoder().calls);
+        assert_eq!(host.snn().accepted, control.snn().accepted);
+        assert_eq!(host.global_step(), 1);
     }
 
     /// A backend reset failure propagates and leaves the encoder epoch

@@ -331,11 +331,8 @@ pub trait SpikeDecoder {
 - `SpikeEncoder::encode` maps an ANN-side f32 signal (e.g. `ExpertRouter`
   gate logits) into exactly `channels` stimuli, or errors when the signal
   cannot be represented. It is `&mut self` because real encoders are stateful
-  (phase accumulators, streaming windows): one `encode` call is one tick, and
-  encoder state is **not** failure-atomic with respect to later forward
-  errors — callers needing a clean epoch reset the encoder
-  (`SpikingExpertRouter::reset` does so only after the backend reset
-  succeeds).
+  (phase accumulators, streaming windows). Encoding can advance their state
+  even if the backend subsequently rejects the stimulus.
 - `SpikeDecoder::decode` maps one tick of fired IDs into exactly
   `num_neurons` readouts. It is fallible and sized by the **output
   population**, not the channel count — hybrid-fusion keeps those axes
@@ -394,17 +391,30 @@ let out = model.forward(&embedding, &NeuroModulators::default())?;
   express "add one spike" monotonically, so `ExpertRouter::gate_logits`
   exposes the raw scores (the default fails closed; the stub and synthetic
   reference routers override it).
-- **Fail-closed ordering**: modulator finiteness, the `frozen_evaluation`
-  capability (for `forward_frozen`), gate-logit count/NaN, and
-  encoder-stimulus NaN are all checked *before* the backend tick, so a
-  rejected forward consumes no tick and a stateful encoder never advances for
-  a tick the backend then rejects. After the tick, fired IDs are validated
-  (range, at-most-once) and the readout must be exactly `num_neurons` long,
-  NaN-free, and finite/non-negative.
+- **Validation order.** Invalid modulators, unsupported frozen execution,
+  invalid routing dimensions and malformed logits stop the call before
+  encoding or stepping. A NaN stimulus is detected after encoding and before
+  stepping. After the SNN steps, the host validates fired IDs (range and
+  uniqueness) and requires exactly `num_neurons` finite, non-negative readouts.
 - Neurons beyond `num_experts` are excluded from the boost and the hidden
   gain but still appear in `fired_neurons` and are still validated. Expert
   isolation (one expert per channel, no cross-talk) is a wiring property of
   the backend: use `NeuromodSnn::identity_wired`.
+
+#### Rejected ticks and recovery
+
+`SpikingExpertRouter::global_step()` counts successful routes in the host's
+session. If the backend rejects a valid stimulus, the encoder may already
+have advanced and the backend may have changed state. A later output
+validation error also leaves the SNN step consumed. Neither error increments
+the session count. An immediate retry encodes the input again from the
+current state.
+
+For a clean epoch, call `reset()`. If the SNN reset fails, the host preserves
+the encoder and session position. Retry the reset successfully or rebuild the
+host before replay. A successful reset clears the SNN and encoder epochs and
+returns the session count to zero. Restore dense router state and reseed a
+stochastic backend separately if replay requires them.
 
 ### RM-1940 migration
 

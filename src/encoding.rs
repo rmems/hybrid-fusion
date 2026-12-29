@@ -147,11 +147,10 @@ impl Default for SpikeDecoding {
 /// ANN→SNN boundary: map an ANN-side f32 signal into backend stimuli.
 ///
 /// Ported from cortex-tensor `SnnEncoder`. `&mut self` because real encoders
-/// are stateful (phase accumulators, streaming windows); one `encode` call is
-/// one backend tick. Encoder state advances when `encode` is called — it is
-/// NOT failure-atomic with respect to later forward errors; callers needing a
-/// clean epoch reset the encoder ([`crate::SpikingExpertRouter::reset`] does
-/// so only after the backend reset succeeds).
+/// are stateful (phase accumulators, streaming windows). An `encode` call
+/// can advance the encoder even when the backend subsequently rejects the
+/// stimulus. [`crate::SpikingExpertRouter::reset`] clears the encoder epoch
+/// only after the backend reset succeeds.
 pub trait SpikeEncoder {
     /// Produce a stimulus vector of exactly `channels` length, or an error
     /// when the encoding cannot be represented in `channels`.
