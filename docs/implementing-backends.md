@@ -407,8 +407,9 @@ let out = model.forward(&embedding, &NeuroModulators::default())?;
 session. If the backend rejects a valid stimulus, the encoder may already
 have advanced and the backend may have changed state. A later output
 validation error also leaves the SNN step consumed. Neither error increments
-the session count. An immediate retry encodes the input again from the
-current state.
+the session count. A retry reruns preflight, including gate-logit and
+dimension validation, with the current component state. The encoder runs
+again only if those checks pass.
 
 For a clean epoch, call `reset()`. If the SNN reset fails, the host preserves
 the encoder and session position. Retry the reset successfully or rebuild the

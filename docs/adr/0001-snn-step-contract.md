@@ -85,8 +85,9 @@ keeps no spiking types.
 ```rust
 // src/traits.rs — the step contract (existing, extended)
 pub trait SpikingNetwork {
-    /// Learning-enabled tick. Must be failure-atomic: a rejected input leaves
-    /// backend state unmodified.
+    /// Learning-enabled tick. A backend's own contract determines whether
+    /// input rejection leaves its state unchanged. The host cannot roll back
+    /// a failed step.
     fn step(&mut self, stimuli: &[f32], modulators: &NeuroModulators) -> Result<Vec<usize>>;
 
     /// Held-out tick: no plasticity-controlled state (weights, eligibility,
