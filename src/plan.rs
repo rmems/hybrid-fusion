@@ -762,6 +762,7 @@ impl StageGraph {
     /// disconnected stages), and per-edge port contract unification (shared
     /// symbolic bindings). The product of known extents on each port must
     /// fit in `usize`, both before and after symbolic bindings are resolved.
+    /// Each edge's combined known extents must also fit after resolution.
     pub fn compile(&self) -> std::result::Result<HybridExecutionPlan, PlanError> {
         if self.stages.is_empty() {
             return Err(PlanError::Empty);
@@ -778,6 +779,7 @@ impl StageGraph {
         if !resolved_dims.is_empty() {
             check_contract_sanity(&self.stages, &resolved_dims)?;
         }
+        self.check_edge_extents(&resolved_dims)?;
 
         Ok(HybridExecutionPlan {
             stages: self.stages.clone(),
@@ -911,6 +913,39 @@ impl StageGraph {
             )?;
         }
         Ok(bindings.resolved())
+    }
+
+    fn check_edge_extents(
+        &self,
+        bindings: &BTreeMap<String, usize>,
+    ) -> std::result::Result<(), PlanError> {
+        for edge in &self.edges {
+            let producer = self.stage(edge.from).expect("endpoint checked");
+            let consumer = self.stage(edge.to).expect("endpoint checked");
+            // Unification already checked rank and agreement on shared axes.
+            // A rank wildcard gives an empty zip, leaving the per-port check
+            // to cover the constrained side.
+            let count = producer
+                .output
+                .dims
+                .iter()
+                .zip(&consumer.input.dims)
+                .filter_map(|(output, input)| {
+                    output.resolve(bindings).or_else(|| input.resolve(bindings))
+                })
+                .try_fold(1usize, usize::checked_mul);
+            if count.is_none() {
+                return Err(PlanError::IncompatibleContract {
+                    from: edge.from,
+                    to: edge.to,
+                    reason: format!(
+                        "combined output of '{}' and input of '{}' shape product overflows usize",
+                        producer.name, consumer.name
+                    ),
+                });
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1830,6 +1865,65 @@ mod tests {
             c,
             "output",
         );
+    }
+
+    #[test]
+    fn rejects_overflow_from_complementary_edge_extents() {
+        use DimSpec::{Any, Fixed, Symbolic};
+
+        for reverse_order in [false, true] {
+            let mut g = StageGraph::new();
+            let a = g.add_stage(
+                "a",
+                StageKind::Embedding,
+                PortSpec::any(),
+                PortSpec::f32_exact(&[usize::MAX]),
+            );
+            let b = g.add_stage(
+                "b",
+                StageKind::DenseMlp,
+                PortSpec::f32(vec![Symbolic("rows".into())]),
+                PortSpec::f32(vec![Symbolic("rows".into()), Any]),
+            );
+            let c = g.add_stage(
+                "c",
+                StageKind::Readout,
+                PortSpec::f32(vec![Any, Fixed(1)]),
+                PortSpec::any(),
+            );
+            if reverse_order {
+                g.connect(b, c);
+                g.connect(a, b);
+            } else {
+                g.connect(a, b);
+                g.connect(b, c);
+            }
+            let mut plan = g.compile().unwrap();
+            let json = plan.to_json().unwrap();
+            let restored = HybridExecutionPlan::from_json(&json).unwrap();
+            assert_eq!(restored, plan);
+            assert_eq!(restored.to_json().unwrap(), json);
+
+            g.stages[2].input.dims[1] = Fixed(2);
+            plan.stages[2].input.dims[1] = Fixed(2);
+            let compiled = g.compile();
+            let imported = HybridExecutionPlan::from_json(&plan.to_json().unwrap());
+            assert!(
+                compiled.is_err() && imported.is_err(),
+                "expected both paths to reject overflow, got compile={compiled:?}, import={imported:?}",
+            );
+            for err in [compiled.unwrap_err(), imported.unwrap_err()] {
+                let PlanError::IncompatibleContract { from, to, reason } = err else {
+                    panic!("expected an incompatible edge, got {err:?}");
+                };
+                assert_eq!((from, to), (b, c));
+                assert!(
+                    reason.contains("output") && reason.contains("input"),
+                    "{reason}"
+                );
+                assert!(reason.contains("overflows usize"), "{reason}");
+            }
+        }
     }
 
     #[test]
