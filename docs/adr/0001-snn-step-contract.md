@@ -85,8 +85,9 @@ keeps no spiking types.
 ```rust
 // src/traits.rs — the step contract (existing, extended)
 pub trait SpikingNetwork {
-    /// Learning-enabled tick. Must be failure-atomic: a rejected input leaves
-    /// backend state unmodified.
+    /// Learning-enabled tick. A backend's own contract determines whether
+    /// input rejection leaves its state unchanged. The host cannot roll back
+    /// a failed step.
     fn step(&mut self, stimuli: &[f32], modulators: &NeuroModulators) -> Result<Vec<usize>>;
 
     /// Held-out tick: no plasticity-controlled state (weights, eligibility,
@@ -184,13 +185,13 @@ so the ported tests keep their assertions):
 | `num_neurons < num_experts` at construction | `ConfigMismatch { field: FIELD_SNN_NUM_NEURONS, configured, backend }` (existing variant, new field constant) |
 | invalid `spike_boost` | `InvalidConfig` (existing) |
 
-Ordering rule (kept from cortex `mod.rs:213-239`): everything that can be checked
-*before* `step` is checked before `step`, so a rejected forward never consumes a
-tick. That includes the embedding and the modulators (finite checks) and the
-frozen-evaluation capability, all validated *before* `encode` runs, so a stateful
-encoder never advances for a tick the backend then rejects. The backend may still
-reject inside `step`; in that case the encoder has advanced and `reset()` is the
-recovery path. Errors after `step` have consumed a tick; `reset()` is the recovery path on backends that support it (the trait default returns an error). Whether that epoch is reproducible for a stochastic backend depends on open question 8.3.
+Ordering rule (clarified in RM-325). Routing preflight failures skip both
+`encode` and `step`. After encoding, stimulus validation or backend rejection
+can leave the encoder advanced. The backend may also have changed state on
+error. Output validation runs after the backend consumed a tick. The host
+session records only successful routes. A successful `reset()` starts a fresh
+SNN and encoder epoch and clears the session count. A failed backend reset
+leaves encoder and session progress intact. See §8.3 for stochastic replay.
 
 ### 2.3 Mapping: every cortex-tensor `snn` item → new home
 

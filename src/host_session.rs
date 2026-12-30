@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Shared lifecycle for the existing forward and reverse facades.
+//! Shared lifecycle for the forward, reverse and spiking routing hosts.
 
 use crate::execution_session::{
     ExecutionSession, ResetDirective, SessionId, SessionPolicy, SessionTransition,
